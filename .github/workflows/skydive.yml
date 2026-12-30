@@ -1,0 +1,51 @@
+name: Build Skydive IPA
+'on': workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode 27
+        run: |
+          for app in /Applications/Xcode*.app; do
+            export DEVELOPER_DIR="$app/Contents/Developer"
+            if xcodebuild -version | grep -E '^Xcode 27([.]|$)'; then
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo "::error::Xcode 27 is missing on this runner"
+          exit 1
+      - name: Prepare tools
+        run: |
+          for tool in xcodegen ripgrep; do
+            brew list --versions "$tool" >/dev/null || brew install "$tool"
+          done
+          if ! command -v rustup; then
+            brew install rustup
+            echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          fi
+          cp Config/Local.xcconfig.example Config/Local.xcconfig
+      - name: Build and test
+        id: compile
+        run: bash Scripts/build-macos.sh
+      - name: Package device app
+        if: always() && !cancelled() && steps.compile.outcome != 'skipped'
+        run: |
+          app=.build/DerivedData/Build/Products/Debug-iphoneos/CellUseDemo.app
+          test -f "$app/Info.plist"
+          mkdir Payload
+          ditto "$app" Payload/CellUseDemo.app
+          ditto -c -k --keepParent Payload Skydive-unsigned.ipa
+          unzip -tq Skydive-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled() && hashFiles('Skydive-unsigned.ipa') != ''
+        with:
+          name: Skydive-unsigned
+          path: Skydive-unsigned.ipa
+          retention-days: 7
